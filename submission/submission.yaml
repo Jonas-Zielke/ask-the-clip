@@ -1,0 +1,15 @@
+entrypoint: ["/opt/app/.venv/bin/python", "/opt/app/run.py"]
+env:
+  PYTHONPATH: /opt/app/src
+  HF_HOME: /opt/app/hf
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  TOKENIZERS_PARALLELISM: "false"
+  PYTHONUNBUFFERED: "1"
+  AVCSR_VLM: /opt/app/models/Qwen3-VL-4B-Instruct
+  AVCSR_EMBED_MODEL: /opt/app/models/Qwen3-VL-Embedding-2B
+  AVCSR_ADAPTERS: /opt/app/adapters/a1,/opt/app/adapters/a2,/opt/app/adapters/a3
+  AVCSR_WEIGHTS: /opt/app/fusion_weights.json
+  AVCSR_EGO_MODEL: /opt/app/ego/model.pkl
+cuda: "PyTorch 2.8.0 cu126 wheels (official builds include sm_80 kernels)"
+notes: "avcsr v0.4: Qwen3-VL-4B-Instruct LoRA verifier ensemble over canonical query groups plus a CPU ego-motion head from optical flow."

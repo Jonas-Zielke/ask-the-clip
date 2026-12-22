@@ -1,0 +1,7 @@
+smoke/
+.cascade-build/
+.cascade-push/
+build/
+__pycache__/
+*.pyc
+*.mp4

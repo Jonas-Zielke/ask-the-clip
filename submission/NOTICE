@@ -1,0 +1,30 @@
+avcsr - AV Causal Scenario Retrieval Challenge entry
+Copyright 2026 Jonas Zielke
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+Challenge submission artifacts built from this repository are made available under the
+Apache License, Version 2.0, as required by the AV Causal Retrieval Challenge Official Terms
+and Conditions (version 2026-08-v1).
+
+This product includes and depends on third-party software:
+
+- Qwen3-VL-Embedding-2B (https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B), Alibaba Cloud,
+  Apache License 2.0. The embedding helper in src/avcsr/perception/qwen3_vl_embedding.py is
+  adapted from the scripts published with that model.
+- Qwen3-VL-4B-Instruct (https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct), Alibaba Cloud,
+  Apache License 2.0 (used by later submissions with LoRA adapters trained in this repository).
+- cascade-devkit (https://github.com/nv-tlabs/cascade-devkit), NVIDIA Corporation,
+  Apache License 2.0 (vendored as a git submodule; the docker-prep-kit template shaped
+  submission/Dockerfile and submission/run.py).
+- PyTorch (BSD-3-Clause), torchvision (BSD-3-Clause), Hugging Face transformers,
+  accelerate, peft, safetensors, huggingface_hub (Apache License 2.0), PyAV (BSD-3-Clause),
+  NumPy (BSD-3-Clause), Pillow (MIT-CMU), PyYAML (MIT), bitsandbytes (MIT), qwen-vl-utils
+  (Apache License 2.0), OpenCV (Apache License 2.0), scikit-learn (BSD-3-Clause).
+- docs/technical-report/neurips_2026.sty is adapted from the NeurIPS 2026 style file and is
+  licensed under CC BY 4.0 (see docs/technical-report/README.md), not under Apache-2.0.
+
+Training and development data:
+- NVIDIA CASCADE (https://huggingface.co/datasets/nvidia/cascade) and the NVIDIA PhysicalAI
+  Autonomous Vehicles dataset (https://huggingface.co/datasets/nvidia/PhysicalAI-Autonomous-Vehicles)
+  are used under their own dataset licenses. No dataset content is redistributed in this
+  repository or inside submission artifacts.

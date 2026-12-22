@@ -1,0 +1,4 @@
+[submodule "third_party/cascade-devkit"]
+	path = third_party/cascade-devkit
+	url = https://github.com/nv-tlabs/cascade-devkit
+	branch = main

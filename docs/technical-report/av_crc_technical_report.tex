@@ -1,0 +1,160 @@
+\documentclass{article}
+
+\PassOptionsToPackage{numbers}{natbib}
+\usepackage[preprint]{neurips_2026}
+\makeatletter
+\renewcommand{\@noticestring}{}
+\makeatother
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit}
+\hypersetup{pdftitle={Ask the Clip: A LoRA-Tuned Video-Language Verifier Ensemble for Causal Scenario Retrieval}, pdfauthor={Jonas Zielke}}
+
+\title{Ask the Clip:\\A LoRA-Tuned Video-Language Verifier Ensemble\\for Causal Scenario Retrieval\\[2pt]
+\large AV Causal Scenario Retrieval Challenge Technical Report}
+
+\author{
+  Jonas Zielke\thanks{Student at the Carl-Reuther-Berufskolleg. This work was carried out privately in the author's free time, without involvement of the school.} \\
+  Carl-Reuther-Berufskolleg des Rhein-Sieg-Kreises in Hennef, Germany \\
+  \texttt{ia25a.zielke.jonas@bk-hennef.de} \\
+  \texttt{contact@jonas-zielke.de}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We rank 20-second dashcam clips for natural-language queries about temporal and causal driving events. Our best entry reaches a hidden-test macro R-Precision of 0.426 (Easy 0.557, Medium 0.436, Hard 0.293) and, as of 24~November 2026, the highest MAP on the leaderboard (0.453). Instead of describing a clip and matching the description, we \emph{ask} a video-language model whether the clip satisfies the query: Qwen3-VL-4B-Instruct with LoRA adapters acts as a yes/no verifier whose answer log-odds rank the clips. Three ideas make this accurate and fast enough for a 6-hour, single-A100 budget: block-diagonal attention that answers about 1{,}000 queries from one encoded video prefix, training data from human-reviewed match sets enriched with hard and minimally edited contrast negatives, and a rule-based parser that collapses paraphrased queries into canonical groups. Three adapters at two frame rates are averaged and fused with a CPU ego-motion head built from dense optical flow and gradient-boosted classifiers. All models are Apache-2.0 licensed, and the entire system was developed and trained on a single consumer GPU (NVIDIA RTX 4070 Ti SUPER, 16\,GB), without cloud compute.
+\end{abstract}
+
+\section{Method summary}
+\label{sec:summary}
+
+The task~\cite{challenge} is to rank about 600 unseen clips for each of about 2{,}000 queries that combine entities (ego vehicle, agents, traffic lights, objects, conditions) with operators such as \emph{while}, \emph{then}, \emph{because} and \emph{not}. Two observations on the training data shaped the design.
+
+\textbf{The reviewed match sets go beyond the annotations.} Many matched clips lack the queried entity in their annotation file: ``An emergency vehicle can be seen'' has 27 matched clips, but only 6 of them contain an EmergencyVehicle agent. Executing the parsed queries on the annotations (our \emph{symbolic engine}) therefore reaches at most 0.83 R-Precision on validation. A model should thus learn the reviewed matches directly from video rather than predict annotations and run logic on them.
+
+\textbf{Errors are local.} Of the false top-$R$ hits of our verifier, 76\,\% violate exactly one elementary condition (\emph{atom}) of the query, and only 7\,\% fail on temporal or causal logic alone. The most frequently missed atoms are the ego vehicle's own manoeuvres (nudge, lane change, turn), which occur in about two thirds of the queries in our local Easy and Hard tiers.
+
+The system (Figure~\ref{fig:system}) therefore centres on a learned clip--query verifier and adds a specialised ego-motion head where the verifier is weakest.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=4pt, minimum height=8mm},
+  main/.style={box, draw=blue!60!black, fill=blue!6, thick},
+  arr/.style={-{Latex[length=2mm]}, semithick}]
+  \node[box, minimum width=34mm] (q) {About 2{,}000 queries};
+  \node[box, minimum width=82mm, right=14mm of q] (v) {About 600 clips, 20\,s each};
+  \node[box, below=7mm of q, minimum width=34mm] (g) {\textbf{Rule parser + groups}\\query $\to$ IR; same IR = one group\\$\le$2 texts per group};
+  \node[main, below=7mm of v.south west, anchor=north west, xshift=2mm, minimum width=36mm] (ver) {\textbf{Qwen3-VL-4B verifier}\\F2 (2\,fps), R1 (2\,fps), F4 (4\,fps)\\block-diagonal batching};
+  \node[box, below=7mm of v.south east, anchor=north east, xshift=-2mm, minimum width=36mm] (ego) {\textbf{Ego-motion head (CPU)}\\DIS optical flow, 10\,fps\\GBDT per manoeuvre};
+  \node[box, below=7mm of ver, text width=62mm, xshift=4mm] (fus) {\textbf{Fusion per query}: mean of z-scored members\\$+\,0.333\times$ z(ego) for turn / lane-change / nudge queries};
+  \node[main, below=5mm of fus] (out) {\textbf{Top-100 clips per query}};
+  \draw[arr] (q) -- (g);
+  \draw[arr] (g) -- node[above]{texts} (ver);
+  \draw[arr] (v.south -| ver.north) -- (ver);
+  \draw[arr] (v.south -| ego.north) -- (ego);
+  \draw[arr] (ver.south) -- (ver.south |- fus.north);
+  \draw[arr] (ego.south) |- (fus.east);
+  \draw[arr] (g.south) |- node[pos=0.25, left]{ego atoms} (fus.west);
+  \draw[arr] (fus) -- (out);
+\end{tikzpicture}
+\caption{Inference pipeline of the submitted container. An empty but valid predictions file is written at start-up and rewritten after every stage, so a failure always leaves a valid ranking.}
+\label{fig:system}
+\end{figure}
+
+\section{Model description}
+\label{sec:model}
+
+\textbf{Query parsing and canonical groups.} A hand-written rule parser with a domain lexicon maps each query to an intermediate representation (IR): atoms bind an entity to a predicate (action, property, existence, light state), joined by \emph{and}, \emph{while}, \emph{then} (with gap bounds), \emph{because} and \emph{not}. It covers 99.97\,\% of validation queries. In the container it is used for de-duplication: queries with identical IR form a group, the verifier scores at most two representatives (shortest and longest paraphrase), and their mean score is copied to all group members. On validation this cuts 3{,}108 queries to 1{,}079 texts at a cost of 0.004 R-Precision compared with grouping by the true paraphrase families. The parser also extracts the positive ego-action atoms used by the ego head.
+
+\textbf{Verifier.} Qwen3-VL-4B-Instruct~\cite{qwen3vl} (bfloat16) receives 40 frames (2\,fps, $640\times352$) and the prompt ``Does this clip satisfy the following description? \{query\} Answer yes or no.'' The score $L(q,c)$ is the log-odds of \texttt{yes} versus \texttt{no} as the next token. Each clip is encoded once as a cached prefix; all query texts are appended as parallel suffixes in chunks of 64 under a block-diagonal attention mask, with explicit multimodal rotary positions so that each suffix sees exactly the context of a single-turn prompt. Batched and sequential scores agree within 0.024 in $P(\text{yes})$ and yield the same ranking.
+
+\textbf{Ensemble.} Three LoRA adapters share the base model: F2 and F4 use our best recipe (V2, Section~\ref{sec:resources}) retrained on all 2{,}066 clips and both public query sets, at 2\,fps $640\times352$ and 4\,fps $448\times256$; R1 is an earlier adapter trained without our 500 held-out clips. The 4\,fps recipe trades resolution for temporal density and is the strongest single model on held-out data (D4v2 in Table~\ref{tab:results}).
+
+\textbf{Ego-motion head.} Greyscale frames at 10\,fps ($480\times272$) are passed through OpenCV DIS optical flow~\cite{dis}. Per frame pair we compute 12 flow statistics (e.g.\ median horizontal flow in the upper third for yaw, in the lower third for lateral motion, median radial flow for forward motion), plus lane-marking bands, Hough-based lane tracking (offset in lane widths, vanishing point) and a bonnet-aware speed estimate. Features are pooled into 0.5\,s windows with $\pm2$\,s context, and one gradient-boosted decision-tree classifier (GBDT)~\cite{friedman,sklearn} per manoeuvre predicts whether a window overlaps a ground-truth ego action. A clip's score for a manoeuvre is its maximum window probability. Held-out AUC is 0.98 for turns, 0.992 for reversing, 0.93 for stopping and 0.81/0.88 for lane changes left/right; nudge (0.71) and deceleration (0.69) remain hard.
+
+\textbf{Fusion.} With $K$ verifier members that completed in time and the ego score $E$ of the query's ego atoms (alternatives combined by max, required atoms by mean),
+\begin{equation}
+S(q,c)=\frac{1}{K}\sum_{k=1}^{K} z_q\big(L_k(q,c)\big)+0.333\,z_q\big(E(q,c)\big),
+\end{equation}
+where $z_q$ standardises scores over the clips for query $q$. The ego term is used only for queries with a turn, lane-change or nudge atom (chosen on the local holdout) and is dropped otherwise.
+
+\textbf{Results.} Table~\ref{tab:results} reports official test scores and an ablation on our fixed local holdout (500 clips; 2{,}270 validation queries with $\ge3$ matches among them). F2 and F4 have seen these clips and queries, so the ablation uses V2 and D4v2, the same recipes trained without them. Test scores are about 1.5 times the local ones.
+
+\begin{table}[t]
+\centering
+\small
+\caption{Left: official hidden-test R-Precision of our submissions S1, S2 and S4. Right: local ablation, canonical grouping; local tiers are terciles by number of relevant clips (Hard: fewest).}
+\label{tab:results}
+\begin{tabular}[t]{@{}lcccc@{}}
+\toprule
+Entry & All & Easy & Med. & Hard\\
+\midrule
+S1 dense zero-shot & 0.170 & 0.263 & 0.194 & 0.057\\
+S2 R1 + V2 & 0.415 & 0.556 & 0.418 & 0.281\\
+\textbf{S4, best (Fig.~\ref{fig:system})} & \textbf{0.426} & \textbf{0.557} & \textbf{0.436} & \textbf{0.293}\\
+\bottomrule
+\end{tabular}
+\hfill
+\begin{tabular}[t]{@{}lcc@{}}
+\toprule
+Local system & All & Hard\\
+\midrule
+Dense zero-shot & 0.122 & 0.078\\
+R1 / V2 / D4v2 alone & .243/.254/.257 & --\\
+R1 + V2 & 0.271 & 0.163\\
+R1 + V2 + D4v2 & 0.281 & 0.174\\
+\quad + ego head & 0.296 & 0.190\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Resources and training}
+\label{sec:resources}
+
+\textbf{Data.} We used only the two public datasets the challenge is built on: the CASCADE annotations and queries~\cite{cascade} (2{,}066 clips; 7{,}454 training queries in 711 paraphrase families; 3{,}108 validation queries in 298 families, a family being all queries that share one reviewed match set) and the corresponding front-camera videos from NVIDIA's PAI-AV dataset~\cite{paiav}, both under the NVIDIA Autonomous Vehicle Dataset License Agreement. No private data, no other datasets and no test clips were used for training or tuning. Positives and most negatives for the verifier come from the reviewed match sets. Contrast negatives and single-atom questions (about 22--30\,\% of the training questions, see below) are labelled by our symbolic engine on the annotations, only where this does not contradict a reviewed label. The ego head is trained on the ground-truth ego-action intervals of the annotations.
+
+\textbf{Pretrained weights and software.} Qwen3-VL-4B-Instruct~\cite{qwen3vl} and, for the first entry only, Qwen3-VL-Embedding-2B~\cite{qwen3vlemb} (both Apache-2.0, from the Hugging Face Hub); PyTorch (BSD-3-Clause); Hugging Face Transformers and PEFT~\cite{peft} (Apache-2.0); OpenCV (Apache-2.0); scikit-learn (BSD-3-Clause). All our code ships in the submission under Apache-2.0.
+
+\textbf{Verifier training data.} Each sample is one clip with many yes/no questions (12 sequential turns in early runs, later 48 block-diagonal suffixes, so the video prefix is encoded once per 48 labels). Negatives are (i) random non-matching pairs, (ii) hard negatives, where the clip satisfies only a strict subset of the query's atoms according to the symbolic engine, and (iii) \emph{contrast} negatives (about 23{,}000 for V2, 35{,}000 for F2/F4): one minimal edit to the query text (while/then/because, before/after, left/right, light colour, sibling agent type or action, dropped negation), kept only if it parses to a different IR, and assigned only to clips where engine and reviewed labels agree. Single-atom questions are capped at 15\,\%. Reviewed labels are never overwritten.
+
+\textbf{Optimisation.} LoRA~\cite{lora} rank 16 on all language-model linear layers (33\,M parameters), vision tower frozen, gradient checkpointing, and the LM head evaluated only at label positions, which keeps samples of about 5{,}500--6{,}000 tokens (cap 9{,}000) within 16\,GB. R1: 500 steps at lr $10^{-4}$, then 600 steps at $5\cdot10^{-5}$. V2: initialised from R1, lr $10^{-4}$, 30 warm-up steps, gradient accumulation 8, stopped after 500 steps. Continuing to step 1{,}000 (1.7 epochs) raised pointwise AUC (0.901$\to$0.918) but lowered R-Precision with family grouping (0.258$\to$0.245), so we kept the checkpoint at step 500.
+
+\textbf{What did not help.} Zero-shot generation of an event timeline per clip degenerated into repeated entity lines. Negatives mined from the verifier's own top false positives lowered R-Precision (0.247 vs.\ 0.254), most likely because some of them are true matches missing from the match sets. Quantising the base model to 4 bits removed the ensemble gain. Adding deceleration, or deceleration together with yield, stop and follow, to the fused manoeuvres lowered the score.
+
+\section{Runtime and reproducibility}
+\label{sec:runtime}
+
+\textbf{Training hardware.} One NVIDIA RTX 4070 Ti SUPER (16\,GB) under WSL2; no cloud GPUs. A V2 optimiser step (8 samples of 48 suffixes each) takes about 53\,s at 12.0\,GiB peak memory, so a 500-step adapter trains in about 7.5\,h (8.3\,h at 4\,fps). Ego-head features cost about 8.5 CPU-seconds per clip.
+
+\textbf{Inference.} Docker delta layers on the pinned base image, PyTorch 2.8 (CUDA 12.6), bfloat16, network disabled. The verifier needs about 8--10\,s per clip and member for 1{,}079 texts on the 16\,GB RTX 4070 Ti SUPER; a three-member container of the same structure needed about 4.3\,h for 600 clips locally. An earlier version (S3) exceeded the 6\,h limit on the evaluator, which led to the time budgets below; the evaluation of S4 completed less than 2\,h after submission. The ego head runs in 1--4 low-priority CPU processes in parallel with the verifier and is used only if at least 95\,\% of the clips finish. Each verifier member runs in a separate process, and the predictions file is rewritten atomically after every stage, so a crash keeps the last valid ranking. All time limits count from container start: no new member after 3.25\,h, the verifier stops at 4.25\,h, and a watchdog exits cleanly at 5\,h. A 10-clip pilot halves the representatives per group if the projected time exceeds the budget.
+
+\section{Limitations and safety considerations}
+\label{sec:limits}
+
+Hard queries remain the weakest tier at 0.293; most errors are a single missed perceptual detail: subtle ego manoeuvres (nudge, deceleration), traffic-light states and multi-agent interactions. The verifier sees 40 or 80 frames per clip, so events shorter than about 0.5\,s can be missed. Its scores are standardised per query for ranking; they are not calibrated probabilities and should not be read as confidence that an event happened. The match sets appear to miss some true matches, which made mined negatives unreliable. Local gains transferred only partly to the test set (+0.025 locally for adding D4v2 and the ego head, Table~\ref{tab:results}, vs.\ +0.011 on test from S2 to S4), possibly because we tuned the fusion on this holdout or because the test clips differ from it. The parser covers the grammar of the public training and validation queries; unseen phrasings fall back to singleton groups and lose the ego-head signal. The system is meant for offline scenario mining and dataset curation. It is not a safety-certified perception component and must not be used to make driving decisions; retrieved scenarios should be reviewed by a human before they inform safety validation.
+
+\begin{thebibliography}{99}
+\bibitem{challenge} NVIDIA. \newblock AV Causal Scenario Retrieval Challenge. \newblock \url{https://huggingface.co/spaces/nvidia/AV-Causal-Scenario-Retrieval-Challenge}, 2026.
+\bibitem{qwen3vl} S.~Bai et al. \newblock Qwen3-VL technical report. \newblock arXiv:2511.21631,~2025.
+\bibitem{dis} T.~Kroeger, R.~Timofte, D.~Dai, and L.~Van Gool. \newblock Fast optical flow using dense inverse search. \newblock In \emph{ECCV}, 2016.
+\bibitem{friedman} J.~H. Friedman. \newblock Greedy function approximation: A gradient boosting machine. \newblock \emph{Annals of Statistics}, 29(5):1189--1232, 2001.
+\bibitem{sklearn} F.~Pedregosa et al. \newblock Scikit-learn: Machine learning in Python. \newblock \emph{JMLR}, 12:2825--2830, 2011.
+\bibitem{cascade} J.~Schmalfuss, D.~Paschalidou, S.~Gerstenecker, G.~Ros, and J.~M. Alvarez. \newblock \mbox{CASCADE}: A spatio-temporal-causal reasoning representation and dataset for driving. \newblock arXiv:2609.07094,~2026.
+\bibitem{paiav} NVIDIA. \newblock Physical AI Autonomous Vehicles dataset. \newblock \url{https://huggingface.co/datasets/nvidia/PhysicalAI-Autonomous-Vehicles}, accessed November 2026.
+\bibitem{qwen3vlemb} M.~Li et al. \newblock Qwen3-VL-Embedding and Qwen3-VL-Reranker: A unified framework for state-of-the-art multimodal retrieval and ranking. \newblock arXiv:2601.04720,~2026.
+\bibitem{peft} S.~Mangrulkar, S.~Gugger, L.~Debut, Y.~Belkada, S.~Paul, and B.~Bossan. \newblock PEFT: State-of-the-art parameter-efficient fine-tuning methods. \newblock \url{https://github.com/huggingface/peft}, 2022.
+\bibitem{lora} E.~J. Hu, Y.~Shen, P.~Wallis, Z.~Allen-Zhu, Y.~Li, S.~Wang, L.~Wang, and W.~Chen. \newblock LoRA: Low-rank adaptation of large language models. \newblock In \emph{ICLR}, 2022.
+\end{thebibliography}
+
+\end{document}
